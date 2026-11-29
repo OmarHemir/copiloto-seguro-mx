@@ -2312,3 +2312,147 @@ async def generar_tts(body: TTSIn):
         raise HTTPException(status_code=502, detail="No se recibió audio del servidor de voz.")
 
     return Response(content=bytes(audio_bytes), media_type="audio/mpeg")
+
+
+# =============================================================================
+# ORCHESTRATE — ENDPOINT INTEGRADO PARA AGENTES DE WATSON x ORCHESTRATE
+# =============================================================================
+_WMO_DESC = {
+    0: "Despejado",
+    1: "Mayormente despejado",
+    2: "Parcialmente nublado",
+    3: "Nublado",
+    45: "Niebla",
+    48: "Niebla con escarcha",
+    51: "Llovizna ligera",
+    53: "Llovizna moderada",
+    55: "Llovizna intensa",
+    61: "Lluvia ligera",
+    63: "Lluvia moderada",
+    65: "Lluvia intensa",
+    71: "Nevada ligera",
+    73: "Nevada moderada",
+    75: "Nevada intensa",
+    80: "Chubascos ligeros",
+    81: "Chubascos moderados",
+    82: "Chubascos intensos",
+    95: "Tormenta eléctrica",
+    96: "Tormenta con granizo ligero",
+    99: "Tormenta con granizo intenso",
+}
+
+
+@app.get("/orchestrate/estado-carretera")
+async def orchestrate_estado_carretera(
+    lat: float = Query(..., description="Latitud decimal de la posición actual del conductor"),
+    lng: float = Query(..., description="Longitud decimal de la posición actual del conductor"),
+):
+    """
+    Herramienta de diagnóstico rápido para agentes de watsonx Orchestrate.
+    Devuelve clima actual + conteo de reportes viales cercanos + paraderos
+    próximos en un solo JSON, sin requerir autenticación.
+    """
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise HTTPException(status_code=422, detail="Coordenadas inválidas.")
+
+    # --- Clima (tolerante a fallos) ---
+    clima_data: Dict[str, Any] = {"temp_c": None, "viento_kmh": None, "codigo": None}
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.get(
+                OPEN_METEO_URL,
+                params={"latitude": lat, "longitude": lng, "current_weather": "true"},
+            )
+            r.raise_for_status()
+            cw = r.json().get("current_weather") or {}
+            clima_data = {
+                "temp_c": cw.get("temperature"),
+                "viento_kmh": cw.get("windspeed"),
+                "codigo": cw.get("weathercode"),
+            }
+    except Exception:
+        pass
+
+    codigo = clima_data.get("codigo")
+    clima_data["descripcion"] = _WMO_DESC.get(int(codigo), "Condición desconocida") if codigo is not None else "Sin datos"
+
+    # --- Reportes activos cercanos ---
+    conn = get_conn()
+    try:
+        rows = conn.fetchall(
+            """
+            SELECT tipo, gravedad, lat, lng FROM reportes
+            WHERE activo = 1 AND expires_at > ? AND tipo != 'SIN_SENAL'
+            ORDER BY id DESC LIMIT 120
+            """,
+            (iso_now(),),
+        )
+    finally:
+        conn.close()
+
+    total = 0
+    criticos = 0
+    altos = 0
+    tipos_set: set = set()
+    for row in rows:
+        d = haversine_km(lat, lng, row["lat"], row["lng"])
+        if d <= 90.0:
+            total += 1
+            g = row["gravedad"]
+            if g == "CRITICO":
+                criticos += 1
+            elif g == "ALTO":
+                altos += 1
+            tipos_set.add(row["tipo"])
+
+    reportes_resumen = {
+        "total": total,
+        "criticos": criticos,
+        "altos": altos,
+        "tipos_presentes": sorted(tipos_set),
+    }
+
+    # --- Paraderos próximos (solo BD comunitaria, sin Overpass para mantener latencia baja) ---
+    conn2 = get_conn()
+    try:
+        prows = conn2.fetchall("SELECT nombre, tipo, lat, lng, tiene_vigilancia FROM paraderos ORDER BY id DESC LIMIT 200")
+    finally:
+        conn2.close()
+
+    paraderos_sorted = sorted(
+        [
+            {
+                "nombre": r["nombre"],
+                "tipo": r["tipo"],
+                "dist_km": round(haversine_km(lat, lng, r["lat"], r["lng"]), 1),
+                "tiene_vigilancia": bool(r["tiene_vigilancia"]),
+            }
+            for r in prows
+            if haversine_km(lat, lng, r["lat"], r["lng"]) <= 80.0
+        ],
+        key=lambda x: x["dist_km"],
+    )[:3]
+
+    # --- Resumen de seguridad textual ---
+    if criticos > 0:
+        resumen = (
+            f"Tramo con {criticos} alerta(s) crítica(s) activa(s) "
+            f"({', '.join(t for t in tipos_set if t in ('BLOQUEO','RETEN_SOSPECHOSO','ASALTO','CIERRE'))}). "
+            "Se recomienda extremar precauciones y verificar con autoridades locales."
+        )
+    elif altos > 0:
+        resumen = (
+            f"Tramo con {altos} alerta(s) de nivel alto. "
+            "Mantén rastreo en vivo y modera la velocidad."
+        )
+    elif total > 0:
+        resumen = f"Tramo con {total} aviso(s) activo(s) de nivel bajo o medio. Conduce con atención."
+    else:
+        resumen = "Sin reportes activos en el área. Tramo aparentemente despejado."
+
+    return {
+        "clima": clima_data,
+        "reportes": reportes_resumen,
+        "paraderos_proximos": paraderos_sorted,
+        "resumen_seguridad": resumen,
+    }

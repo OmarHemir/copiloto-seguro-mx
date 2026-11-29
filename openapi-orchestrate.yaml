@@ -1,0 +1,434 @@
+openapi: 3.0.3
+
+info:
+  title: Copiloto Seguro MX — Herramientas para watsonx Orchestrate
+  description: >
+    API pública de Copiloto Seguro MX expuesta como herramientas (Tools) para
+    ser consumida por un agente de IBM watsonx Orchestrate. Proporciona acceso
+    a clima en tiempo real, reportes comunitarios de peligros viales, paraderos
+    y zonas de descanso, riesgos para vehículos pesados, comparación de rutas
+    con semáforo de seguridad y un endpoint de estado integrado diseñado
+    específicamente para agentes.
+  version: "1.0.0"
+  contact:
+    email: copilotoseguromx@gmail.com
+
+servers:
+  - url: https://copiloto-seguro-mx.onrender.com
+    description: Servidor de producción
+
+paths:
+
+  /clima:
+    get:
+      operationId: obtenerClima
+      summary: Obtener condiciones meteorológicas actuales
+      description: >
+        Consulta la temperatura, velocidad del viento y código de condición
+        climática (WMO) para las coordenadas geográficas indicadas. Útil para
+        evaluar si existe lluvia fuerte, neblina o tormenta eléctrica en el
+        tramo actual del conductor. Código 0-2 = despejado, 51-67 = lluvioso,
+        95-99 = tormenta eléctrica.
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          description: Latitud decimal de la ubicación del conductor (ej. 19.4326)
+          schema:
+            type: number
+            format: double
+            minimum: 14.0
+            maximum: 33.0
+        - name: lng
+          in: query
+          required: true
+          description: Longitud decimal de la ubicación del conductor (ej. -99.1332)
+          schema:
+            type: number
+            format: double
+            minimum: -119.0
+            maximum: -86.0
+      responses:
+        "200":
+          description: Condiciones climáticas actuales en el punto indicado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  temp_c:
+                    type: number
+                    nullable: true
+                    description: Temperatura en grados Celsius
+                  viento_kmh:
+                    type: number
+                    nullable: true
+                    description: Velocidad del viento en km/h
+                  codigo:
+                    type: integer
+                    nullable: true
+                    description: Código WMO de condición climática (0 = despejado, 95-99 = tormenta)
+
+  /reportes:
+    get:
+      operationId: listarReportes
+      summary: Listar reportes de peligros viales cercanos
+      description: >
+        Devuelve los avisos comunitarios activos (accidentes, bloqueos, retenes
+        sospechosos, asaltos, cierres, neblina, baches, obras y tráfico intenso)
+        en un radio de hasta 90 km de las coordenadas indicadas. Cada reporte
+        incluye tipo, gravedad (BAJO / MEDIO / ALTO / CRITICO), distancia al
+        conductor y confirmaciones de otros usuarios. Resultados ordenados por
+        proximidad, máximo 50.
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          description: Latitud decimal de la posición actual del conductor
+          schema:
+            type: number
+            format: double
+        - name: lng
+          in: query
+          required: true
+          description: Longitud decimal de la posición actual del conductor
+          schema:
+            type: number
+            format: double
+      responses:
+        "200":
+          description: Lista de reportes activos cercanos ordenados por distancia
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reportes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                        tipo:
+                          type: string
+                          description: >
+                            Tipo de incidente: ACCIDENTE, TRAFICO, BLOQUEO,
+                            RETEN_SOSPECHOSO, ASALTO, CIERRE, NEBLINA,
+                            LLUVIA_FUERTE, BACHE_PELIGROSO u OBRA
+                        gravedad:
+                          type: string
+                          enum: [BAJO, MEDIO, ALTO, CRITICO]
+                        descripcion:
+                          type: string
+                        lat:
+                          type: number
+                        lng:
+                          type: number
+                        distancia_km:
+                          type: number
+                          description: Distancia en km desde las coordenadas del conductor
+                        confirmaciones:
+                          type: integer
+                          description: Número de conductores que confirmaron el aviso
+
+  /paraderos:
+    get:
+      operationId: listarParaderos
+      summary: Buscar paraderos, gasolineras y zonas de descanso cercanas
+      description: >
+        Devuelve paraderos comunitarios y puntos de servicio (gasolineras, áreas
+        de descanso, zonas de pernocta con vigilancia) en un radio de 80 km.
+        Combina datos registrados por la comunidad de conductores con resultados
+        de OpenStreetMap. Se puede filtrar para mostrar solo zonas de pernocta.
+        Resultados ordenados por distancia, máximo 25.
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          description: Latitud decimal de la posición actual del conductor
+          schema:
+            type: number
+            format: double
+        - name: lng
+          in: query
+          required: true
+          description: Longitud decimal de la posición actual del conductor
+          schema:
+            type: number
+            format: double
+        - name: solo_pernocta
+          in: query
+          required: false
+          description: Si es true, filtra solo zonas de pernocta segura (ignora gasolineras)
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Lista de paraderos y puntos de servicio cercanos
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  paraderos:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        nombre:
+                          type: string
+                        tipo:
+                          type: string
+                          enum: [PERNOCTA, PARADERO, GASOLINERA]
+                        lat:
+                          type: number
+                        lng:
+                          type: number
+                        tiene_vigilancia:
+                          type: boolean
+                          description: Indica si el lugar cuenta con vigilancia o iluminación
+                        notas:
+                          type: string
+                        fuente:
+                          type: string
+                          description: "Origen del dato: Comunidad u OpenStreetMap"
+                        dist_km:
+                          type: number
+                          description: Distancia en km desde las coordenadas del conductor
+
+  /riesgos-pesados:
+    get:
+      operationId: riesgosPesados
+      summary: Detectar riesgos viales para vehículos de carga pesada
+      description: >
+        Consulta OpenStreetMap para identificar puentes con altura máxima
+        restringida (PUENTE_BAJO) y tramos con pendientes pronunciadas
+        (PENDIENTE) en un radio de 12 km. Diseñado para conductores de camiones,
+        tráileres y autobuses que necesitan conocer restricciones dimensionales
+        y desniveles peligrosos antes de avanzar.
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          description: Latitud decimal de la posición actual del vehículo pesado
+          schema:
+            type: number
+            format: double
+        - name: lng
+          in: query
+          required: true
+          description: Longitud decimal de la posición actual del vehículo pesado
+          schema:
+            type: number
+            format: double
+      responses:
+        "200":
+          description: Lista de riesgos para vehículos pesados en el radio indicado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  riesgos:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tipo:
+                          type: string
+                          enum: [PUENTE_BAJO, PENDIENTE]
+                          description: Tipo de restricción o riesgo dimensional
+                        lat:
+                          type: number
+                        lng:
+                          type: number
+                        detalle:
+                          type: string
+                          description: >
+                            Descripción del riesgo, ej. "Altura máxima señalada: 4.2"
+                            o "Pendiente registrada: 8%"
+
+  /rutas/comparar:
+    post:
+      operationId: compararRutas
+      summary: Comparar rutas de cuota y libre con semáforo de seguridad
+      description: >
+        Calcula y compara hasta dos rutas entre un origen y un destino: la ruta
+        de cuota (autopista) y la ruta libre (carretera federal). Para cada
+        opción devuelve distancia, duración estimada, costo aproximado de
+        casetas, litros de combustible estimados, costo total, número de alertas
+        viales sobre el trayecto y un semáforo de seguridad (VERDE / AMARILLO /
+        ROJO) basado en horario nocturno e incidentes críticos. Requiere
+        coordenadas de origen y destino.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [origen_lat, origen_lng, destino_lat, destino_lng]
+              properties:
+                origen_lat:
+                  type: number
+                  format: double
+                  description: Latitud del punto de origen
+                origen_lng:
+                  type: number
+                  format: double
+                  description: Longitud del punto de origen
+                destino_lat:
+                  type: number
+                  format: double
+                  description: Latitud del destino final
+                destino_lng:
+                  type: number
+                  format: double
+                  description: Longitud del destino final
+      responses:
+        "200":
+          description: Comparativa de rutas con métricas de costo, tiempo y seguridad
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rutas:
+                    type: array
+                    description: Lista de rutas calculadas (1 o 2 opciones)
+                    items:
+                      type: object
+                      properties:
+                        tipo:
+                          type: string
+                          enum: [cuota, libre, directa, alterna]
+                          description: Clasificación de la ruta
+                        tiene_peaje:
+                          type: boolean
+                        distancia_km:
+                          type: number
+                        duracion_min:
+                          type: integer
+                        costo_casetas_aprox:
+                          type: integer
+                          description: Costo estimado en pesos MXN de casetas de cobro
+                        litros_estimados:
+                          type: number
+                        costo_combustible_aprox:
+                          type: integer
+                          description: Costo estimado en pesos MXN de combustible
+                        costo_total_aprox:
+                          type: integer
+                          description: Suma de casetas + combustible en pesos MXN
+                        alertas_ruta:
+                          type: integer
+                          description: Número de reportes activos sobre el trayecto
+                        riesgo_nivel:
+                          type: string
+                          enum: [BAJO, MEDIO, ALTO]
+                        semaforo_color:
+                          type: string
+                          enum: [VERDE, AMARILLO, ROJO]
+                          description: >
+                            VERDE = seguro, AMARILLO = precaución, ROJO = alto riesgo nocturno
+                        semaforo_texto:
+                          type: string
+                          description: Explicación legible del semáforo de seguridad
+                        sugerir_pernocta:
+                          type: boolean
+                          description: Si es true, se recomienda pernoctar antes de continuar
+        "502":
+          description: No se pudo calcular la ruta en este momento
+
+  /orchestrate/estado-carretera:
+    get:
+      operationId: estadoCarretera
+      summary: Estado integrado de carretera para agentes de IA
+      description: >
+        Herramienta de diagnóstico rápido diseñada específicamente para agentes
+        de watsonx Orchestrate. Devuelve en una sola llamada el clima actual,
+        el conteo y resumen de reportes viales cercanos (clasificados por
+        gravedad) y los 3 paraderos más próximos. Permite que el agente evalúe
+        el estado general del tramo con una sola herramienta, minimizando la
+        latencia y el número de llamadas necesarias.
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          description: Latitud decimal de la posición actual del conductor
+          schema:
+            type: number
+            format: double
+        - name: lng
+          in: query
+          required: true
+          description: Longitud decimal de la posición actual del conductor
+          schema:
+            type: number
+            format: double
+      responses:
+        "200":
+          description: >
+            Estado integrado del tramo: clima, conteo de alertas y paraderos
+            próximos en un solo objeto JSON
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  clima:
+                    type: object
+                    description: Condiciones meteorológicas actuales
+                    properties:
+                      temp_c:
+                        type: number
+                        nullable: true
+                      viento_kmh:
+                        type: number
+                        nullable: true
+                      codigo:
+                        type: integer
+                        nullable: true
+                      descripcion:
+                        type: string
+                        description: Interpretación en texto del código climático
+                  reportes:
+                    type: object
+                    description: Resumen de reportes activos cercanos (radio 90 km)
+                    properties:
+                      total:
+                        type: integer
+                      criticos:
+                        type: integer
+                        description: Reportes con gravedad CRITICO (bloqueos, asaltos, retenes)
+                      altos:
+                        type: integer
+                        description: Reportes con gravedad ALTO (accidentes, cierres)
+                      tipos_presentes:
+                        type: array
+                        items:
+                          type: string
+                        description: Lista de tipos de incidentes distintos activos en el área
+                  paraderos_proximos:
+                    type: array
+                    description: Los 3 paraderos o gasolineras más cercanos
+                    items:
+                      type: object
+                      properties:
+                        nombre:
+                          type: string
+                        tipo:
+                          type: string
+                        dist_km:
+                          type: number
+                        tiene_vigilancia:
+                          type: boolean
+                  resumen_seguridad:
+                    type: string
+                    description: >
+                      Evaluación textual breve del nivel de seguridad del tramo
+                      actual, ej. "Tramo con 2 alertas críticas activas. Se
+                      recomienda extremar precauciones."
+        "422":
+          description: Parámetros lat/lng faltantes o inválidos
